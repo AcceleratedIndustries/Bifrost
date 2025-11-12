@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""
+bifrost-listen - Daemon that polls Signal for responses
+
+This daemon continuously polls Signal for new messages and injects
+responses back into the terminal using ydotool.
+"""
+
+import sys
+import argparse
+from pathlib import Path
+
+# Add parent directory to path for imports
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from bifrost.daemon import run_daemon
+
+
+def main():
+    """Main entry point for bifrost-listen"""
+
+    parser = argparse.ArgumentParser(
+        description="Bifrost listener daemon - polls Signal and injects responses"
+    )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Path to configuration file (default: ~/.config/bifrost/config.json)"
+    )
+
+    args = parser.parse_args()
+
+    try:
+        run_daemon(config_path=args.config)
+    except KeyboardInterrupt:
+        print("\nDaemon stopped by user")
+        sys.exit(0)
+    except Exception as e:
+        print(f"Fatal error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

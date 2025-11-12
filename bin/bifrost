@@ -1,0 +1,420 @@
+#!/usr/bin/env python3
+"""
+bifrost - Main CLI tool for managing Bifrost
+
+Commands:
+  start       Start the listener daemon
+  stop        Stop the daemon
+  restart     Restart the daemon
+  status      Check daemon status
+  config      Configure Bifrost
+  test-send   Test sending a notification
+  logs        View daemon logs
+  history     View response history
+  clear       Clear response history
+"""
+
+import os
+import sys
+import json
+import argparse
+import subprocess
+import signal as sig
+from pathlib import Path
+
+# Add parent directory to path for imports
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from bifrost.config import BifrostConfig, create_example_config
+from bifrost.daemon import BifrostDaemon
+from bifrost.signal_client import SignalClient
+from bifrost.state import StateManager
+
+
+def cmd_start(args):
+    """Start the daemon"""
+    config = BifrostConfig(args.config)
+    daemon = BifrostDaemon(config)
+
+    # Check if already running
+    status = daemon.get_status()
+    if status["running"]:
+        print(f"Daemon is already running (PID: {status['pid']})")
+        return 1
+
+    print("Starting Bifrost daemon...")
+
+    # Fork to background if not in foreground mode
+    if not args.foreground:
+        pid = os.fork()
+        if pid > 0:
+            # Parent process
+            print(f"Daemon started in background (PID: {pid})")
+            return 0
+
+        # Child process - detach from terminal
+        os.setsid()
+
+    # Run the daemon
+    try:
+        daemon.start()
+    except Exception as e:
+        print(f"Failed to start daemon: {e}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+def cmd_stop(args):
+    """Stop the daemon"""
+    config = BifrostConfig(args.config)
+    daemon = BifrostDaemon(config)
+
+    status = daemon.get_status()
+    if not status["running"]:
+        print("Daemon is not running")
+        return 1
+
+    print(f"Stopping daemon (PID: {status['pid']})...")
+
+    try:
+        os.kill(status["pid"], sig.SIGTERM)
+
+        # Wait for process to stop
+        import time
+        for _ in range(10):
+            time.sleep(0.5)
+            status = daemon.get_status()
+            if not status["running"]:
+                print("Daemon stopped successfully")
+                return 0
+
+        # Force kill if still running
+        print("Daemon did not stop gracefully, forcing...")
+        os.kill(status["pid"], sig.SIGKILL)
+        print("Daemon killed")
+        return 0
+
+    except ProcessLookupError:
+        print("Process not found (may have already stopped)")
+        daemon._remove_pid_file()
+        return 0
+    except Exception as e:
+        print(f"Error stopping daemon: {e}", file=sys.stderr)
+        return 1
+
+
+def cmd_restart(args):
+    """Restart the daemon"""
+    print("Restarting daemon...")
+    cmd_stop(args)
+    import time
+    time.sleep(1)
+    return cmd_start(args)
+
+
+def cmd_status(args):
+    """Check daemon status"""
+    config = BifrostConfig(args.config)
+    daemon = BifrostDaemon(config)
+
+    status = daemon.get_status()
+
+    print("=== Bifrost Status ===")
+    print(f"Daemon running: {status['running']}")
+    if status['running']:
+        print(f"PID: {status['pid']}")
+    print(f"Pending requests: {status['pending_requests']}")
+    print(f"History entries: {status['history_count']}")
+    print(f"Config: {status['config_path']}")
+    print(f"State: {status['state_path']}")
+
+    # Validate configuration
+    is_valid, errors = config.validate()
+    if is_valid:
+        print("\nConfiguration: Valid")
+    else:
+        print("\nConfiguration: Invalid")
+        for error in errors:
+            print(f"  - {error}")
+
+    return 0
+
+
+def cmd_config(args):
+    """Configure Bifrost"""
+    config = BifrostConfig(args.config)
+
+    if args.show:
+        # Show current configuration
+        print(json.dumps(config.config, indent=2))
+        return 0
+
+    if args.init:
+        # Initialize with defaults
+        config.ensure_directories()
+        config.save()
+        print(f"Configuration initialized at {config.config_path}")
+        print("\nPlease edit the configuration file and set:")
+        print("  - signal.phone_number: Your Signal phone number")
+        print("  - signal.recipient: Phone number to receive notifications")
+        return 0
+
+    if args.edit:
+        # Open in editor
+        editor = os.environ.get("EDITOR", "vi")
+        config.ensure_directories()
+        if not config.config_path.exists():
+            config.save()
+
+        subprocess.run([editor, str(config.config_path)])
+        return 0
+
+    # Default: show configuration
+    print(json.dumps(config.config, indent=2))
+    return 0
+
+
+def cmd_test_send(args):
+    """Test sending a notification"""
+    config = BifrostConfig(args.config)
+
+    # Validate configuration
+    is_valid, errors = config.validate()
+    if not is_valid:
+        print("Configuration validation failed:")
+        for error in errors:
+            print(f"  - {error}")
+        return 1
+
+    signal_client = SignalClient(
+        signal_cli_path=config.get("signal", "cli_path"),
+        phone_number=config.get("signal", "phone_number")
+    )
+
+    state_manager = StateManager(
+        state_file=Path(config.get("state", "db_path"))
+    )
+
+    message = args.message or "This is a test notification from Bifrost"
+
+    # Add to pending requests
+    message_id = state_manager.add_pending_request(
+        session_id="test-session",
+        notification_type="test",
+        message=message,
+        timeout=300
+    )
+
+    # Send via Signal
+    print(f"Sending test notification (ID: {message_id})...")
+
+    success = signal_client.send_notification(
+        recipient=config.get("signal", "recipient"),
+        message_id=message_id,
+        session_id="test-session",
+        notification_type="test",
+        message=message
+    )
+
+    if success:
+        print("Notification sent successfully!")
+        print("Check your phone for the message")
+        return 0
+    else:
+        print("Failed to send notification", file=sys.stderr)
+        state_manager.remove_pending_request(message_id)
+        return 1
+
+
+def cmd_logs(args):
+    """View daemon logs"""
+    config = BifrostConfig(args.config)
+    log_file = Path(config.get("daemon", "log_file"))
+
+    if not log_file.exists():
+        print(f"Log file not found: {log_file}")
+        return 1
+
+    # Use tail to show logs
+    try:
+        if args.follow:
+            subprocess.run(["tail", "-f", str(log_file)])
+        else:
+            lines = args.lines or 50
+            subprocess.run(["tail", f"-n{lines}", str(log_file)])
+        return 0
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_history(args):
+    """View response history"""
+    config = BifrostConfig(args.config)
+    state_manager = StateManager(
+        state_file=Path(config.get("state", "db_path"))
+    )
+
+    history = state_manager.get_history(limit=args.limit or 20)
+
+    if not history:
+        print("No history entries")
+        return 0
+
+    print("=== Response History ===\n")
+    for entry in history:
+        from datetime import datetime
+        timestamp = datetime.fromtimestamp(entry["timestamp"])
+        completed = datetime.fromtimestamp(entry.get("completed_at", entry["timestamp"]))
+
+        print(f"ID: {entry['message_id']}")
+        print(f"Session: {entry['session_id']}")
+        print(f"Type: {entry['notification_type']}")
+        print(f"Status: {entry.get('status', 'unknown')}")
+        print(f"Message: {entry['message']}")
+        print(f"Response: {entry.get('response', 'N/A')}")
+        print(f"Sent: {timestamp.strftime('%Y-%m-%d %H:%M:%S')}")
+        print(f"Completed: {completed.strftime('%Y-%m-%d %H:%M:%S')}")
+        print("-" * 60)
+
+    return 0
+
+
+def cmd_clear(args):
+    """Clear response history"""
+    config = BifrostConfig(args.config)
+    state_manager = StateManager(
+        state_file=Path(config.get("state", "db_path"))
+    )
+
+    if not args.yes:
+        response = input("Clear all history? [y/N]: ")
+        if response.lower() != 'y':
+            print("Cancelled")
+            return 0
+
+    state_manager.clear_history()
+    print("History cleared")
+    return 0
+
+
+def main():
+    """Main CLI entry point"""
+    parser = argparse.ArgumentParser(
+        description="Bifrost - Bidirectional notifications for Claude Code",
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Path to configuration file"
+    )
+
+    subparsers = parser.add_subparsers(dest="command", help="Command to run")
+
+    # start command
+    start_parser = subparsers.add_parser("start", help="Start the listener daemon")
+    start_parser.add_argument(
+        "-f", "--foreground",
+        action="store_true",
+        help="Run in foreground (don't daemonize)"
+    )
+
+    # stop command
+    subparsers.add_parser("stop", help="Stop the daemon")
+
+    # restart command
+    restart_parser = subparsers.add_parser("restart", help="Restart the daemon")
+    restart_parser.add_argument(
+        "-f", "--foreground",
+        action="store_true",
+        help="Run in foreground (don't daemonize)"
+    )
+
+    # status command
+    subparsers.add_parser("status", help="Check daemon status")
+
+    # config command
+    config_parser = subparsers.add_parser("config", help="Configure Bifrost")
+    config_parser.add_argument(
+        "--show",
+        action="store_true",
+        help="Show current configuration"
+    )
+    config_parser.add_argument(
+        "--init",
+        action="store_true",
+        help="Initialize configuration with defaults"
+    )
+    config_parser.add_argument(
+        "--edit",
+        action="store_true",
+        help="Edit configuration in $EDITOR"
+    )
+
+    # test-send command
+    test_parser = subparsers.add_parser("test-send", help="Test sending a notification")
+    test_parser.add_argument(
+        "-m", "--message",
+        help="Custom test message"
+    )
+
+    # logs command
+    logs_parser = subparsers.add_parser("logs", help="View daemon logs")
+    logs_parser.add_argument(
+        "-f", "--follow",
+        action="store_true",
+        help="Follow log output"
+    )
+    logs_parser.add_argument(
+        "-n", "--lines",
+        type=int,
+        help="Number of lines to show (default: 50)"
+    )
+
+    # history command
+    history_parser = subparsers.add_parser("history", help="View response history")
+    history_parser.add_argument(
+        "-n", "--limit",
+        type=int,
+        help="Number of entries to show (default: 20)"
+    )
+
+    # clear command
+    clear_parser = subparsers.add_parser("clear", help="Clear response history")
+    clear_parser.add_argument(
+        "-y", "--yes",
+        action="store_true",
+        help="Don't ask for confirmation"
+    )
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    # Dispatch to command handler
+    commands = {
+        "start": cmd_start,
+        "stop": cmd_stop,
+        "restart": cmd_restart,
+        "status": cmd_status,
+        "config": cmd_config,
+        "test-send": cmd_test_send,
+        "logs": cmd_logs,
+        "history": cmd_history,
+        "clear": cmd_clear
+    }
+
+    handler = commands.get(args.command)
+    if handler:
+        return handler(args)
+    else:
+        print(f"Unknown command: {args.command}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

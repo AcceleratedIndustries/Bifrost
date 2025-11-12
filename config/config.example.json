@@ -1,0 +1,19 @@
+{
+  "signal": {
+    "phone_number": "+1234567890",
+    "recipient": "+1234567890",
+    "cli_path": "/usr/bin/signal-cli"
+  },
+  "terminal": {
+    "tool": "ydotool"
+  },
+  "daemon": {
+    "poll_interval": 2,
+    "request_timeout": 300,
+    "log_file": "/home/user/.config/bifrost/bifrost.log",
+    "pid_file": "/home/user/.config/bifrost/bifrost.pid"
+  },
+  "state": {
+    "db_path": "/home/user/.config/bifrost/state.json"
+  }
+}
