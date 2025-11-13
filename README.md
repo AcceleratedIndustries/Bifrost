@@ -2,7 +2,7 @@
 
 **Bidirectional Notification System for Claude Code**
 
-Bifrost creates a communication bridge between Claude Code running on your dev machine and your iPhone via Signal messaging. Get notified when Claude Code needs input, respond from your phone, and have those responses automatically injected back into the terminal.
+Bifrost creates a communication bridge between Claude Code running on your dev machine and your iPhone via Signal messaging. Get notified when Claude Code needs input, respond from your phone, and have those responses automatically injected back into the terminal.  The name "Bifrost" comes from Nordic mythology.  The Bifrost Bridge connects Midgard (Earth) to Valhalla.  The Bifrost tool, is a "bridge" between Claude Code in your terminal and the Signal app on your phone. This way, during long builds and tests, you asren't tethered to your computer.  NB: This isn't a release version, it is very alpha.  If you try it, I'd be pleased to receive bug reports, comments, etc.  
 
 Built by [Accelerated Industries](https://acceleratedindustries.com) for Arch Linux with Hyprland/Wayland.
 FYI: Built using a tiny portion of Anthropic's $1000 credit for the newly released web version of Claude Code.
