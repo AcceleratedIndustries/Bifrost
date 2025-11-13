@@ -5,6 +5,7 @@
 Bifrost creates a communication bridge between Claude Code running on your dev machine and your iPhone via Signal messaging. Get notified when Claude Code needs input, respond from your phone, and have those responses automatically injected back into the terminal.
 
 Built by [Accelerated Industries](https://acceleratedindustries.com) for Arch Linux with Hyprland/Wayland.
+FYI: Built using a tiny portion of Anthropic's $1000 credit for the newly releasse web version of Claude Code.
 
 ## Features
 
